@@ -1,0 +1,11 @@
+# Member data must never be committed: this repository is public.
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+data/
+backups/
+*.log
+node_modules/
+.env
+.env.*

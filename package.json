@@ -1,0 +1,30 @@
+{
+  "name": "srfitness",
+  "version": "0.9.0",
+  "private": true,
+  "description": "Gym management system for SR Fitness: members, trainers, memberships, payments and attendance.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "import": "node --no-warnings src/db/import.mjs",
+    "upgrade": "node --no-warnings src/db/upgrade.mjs",
+    "create-owner": "node --no-warnings src/cli/create-owner.mjs",
+    "start": "node --no-warnings src/server.mjs",
+    "dev": "node --no-warnings --watch src/server.mjs",
+    "test": "node --no-warnings --test test/*.test.mjs",
+    "audit-db": "node --no-warnings scripts/audit-db.mjs",
+    "check-scanner": "node --no-warnings scripts/check-scanner.mjs"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/formbody": "^9.0.2",
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/static": "^11.0.0",
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.8",
+    "pdfkit": "^0.21.0",
+    "qrcode": "^1.5.4"
+  }
+}
