@@ -195,24 +195,15 @@ running, and kept for 30 days. Leave the USB drive plugged in.
 
 ---
 
-## Part 9: Start automatically every morning (10 minutes)
+## Part 9: Run in the background & start automatically (5 minutes)
 
-1. Open `C:\SRFitness\scripts` in File Explorer.
-2. Right-click **start-windows.bat** → **Show more options** → **Create
-   shortcut**.
-3. Press **Windows key + R**, type `shell:startup`, press Enter. A folder
-   opens.
-4. Move the new shortcut into that folder. Optional: rename it to
-   **SR Fitness**.
-5. Close the Command Prompt window running the app, then **restart the PC**.
-
-**Check:** after you sign in to Windows, a black window titled **“SR Fitness
-(keep this window open)”** appears, and a few seconds later the browser opens
-the **Check-in desk**.
-
-> **Minimise the black window; never close it.** Closing it stops the app,
-> and with it the check-in desk, backups and reminders. To start it again,
-> double-click the **SR Fitness** shortcut.
+1. Double-click `C:\SRFitness\scripts\install-startup-windows.bat`.
+2. It registers a Windows Task Scheduler job (`SRFitnessServer`) that runs the
+   server silently in the background at every sign-in (with no black window
+   to close by accident; logs go to `data\logs\server.log`), creates an
+   **SR Fitness** shortcut on the Desktop, and opens the **Check-in desk**.
+3. Restart the PC and sign in once to confirm the **SR Fitness** Desktop
+   shortcut opens the Check-in desk straight away.
 
 ---
 
@@ -354,7 +345,12 @@ Practise restoring before you ever need to:
 
 ## Updating the app later
 
-When the developer sends a new version:
+If the app was cloned with Git:
+
+1. Simply double-click **`scripts\update-windows.bat`** (or choose option **1** in **`scripts\manage-windows.bat`**).
+2. It automatically stops the background server, saves a pre-update backup in `data\backups\pre-update\`, pulls the latest code without touching `data\`, installs dependencies if `package-lock.json` changed, runs any database migrations, and restarts the background server silently.
+
+If the app was installed from a ZIP without Git, update by replacing code folders while keeping `data\`:
 
 1. Close the SR Fitness black window.
 2. Rename `C:\SRFitness` to `C:\SRFitness-old`.

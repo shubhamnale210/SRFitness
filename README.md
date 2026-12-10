@@ -52,17 +52,22 @@ payments, receipts, a check-in desk (QR and fingerprint) and attendance, built o
 6. Open **http://localhost:3000** on the same PC. The first visit asks you to
    create the owner account; this only works on the PC itself.
 
-7. **Start it automatically** (recommended, so backups and reminders run):
-   double-clicking `scripts\start-windows.bat` starts the app and opens the
-   check-in desk. To run it at every sign-in, press Win + R, type
-   `shell:startup`, and put a shortcut to that file in the folder that opens.
-   Keep the black window open (minimise it); closing it stops the app.
+7. **Run silently in the background & auto-start** (recommended, so backups and reminders run without keeping a black window open):
+   double-click `scripts\install-startup-windows.bat` once. It imports `gym.db`
+   (if needed), registers a Windows Task Scheduler job (`SRFitnessServer`) so
+   the server runs silently in the background at every sign-in (logging to
+   `data\logs\server.log`), creates an **SR Fitness** shortcut on the Desktop,
+   and opens the check-in desk.
+   - Daily desk use: open the **SR Fitness** Desktop shortcut (`scripts\start-windows.bat`).
+   - One-click update after new features are pushed: double-click `scripts\update-windows.bat`
+     (backs up `data\srfitness.db`, pulls from GitHub, migrates the DB, and restarts the background server).
+   - Database import, restore, or password reset: double-click `scripts\manage-windows.bat`.
 
 ### Switch-over day
 
-If the old app was used after you first imported, import again on the day
-you switch: `npm run import -- "C:\path\to\gym.db" --replace`. The existing
-`data\srfitness.db` is backed up first. Re-importing is refused once anyone
+If the old app was used after you first imported, run `scripts\manage-windows.bat`
+and choose **6. Re-import gym.db**, or run `npm run import -- "C:\path\to\gym.db" --replace`.
+The existing `data\srfitness.db` is backed up first. Re-importing is refused once anyone
 has registered members or recorded payments in the new app, because those
 would be lost.
 
