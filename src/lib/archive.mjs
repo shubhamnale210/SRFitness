@@ -31,6 +31,7 @@ export function findInactive(db, { months, today = todayIST() }) {
   const ids = db.prepare(`
     SELECT m.member_id FROM members m
     WHERE m.status = 'active' AND m.erased_at IS NULL
+      AND NOT (m.is_trainer = 1 AND m.trainer_status = 'active')
       AND (m.expiration_date IS NULL OR m.expiration_date < @cutoff)
       AND (m.registration_date IS NULL OR m.registration_date < @cutoff)
       AND coalesce(substr(m.created_at, 1, 10), '0000') < @cutoff
@@ -73,15 +74,20 @@ export function eraseMembers(db, { ids, userId, reason, photoDir }) {
   const at = nowStamp();
   const photos = [];
   let n = 0;
-  const get = db.prepare(`SELECT member_id, photo_path FROM members WHERE member_id = ? AND status = 'archived' AND erased_at IS NULL`);
+  const get = db.prepare(`SELECT member_id, photo_path, user_id FROM members WHERE member_id = ? AND status = 'archived' AND erased_at IS NULL`);
   const upd = db.prepare(`UPDATE members SET name = ?, phone_number = ?, photo_path = NULL, notes = NULL, qr_token = ?,
       whatsapp_opt_in = NULL, whatsapp_opt_in_at = NULL, whatsapp_opt_in_requested_at = NULL,
+      is_trainer = 0, trainer_email = NULL, trainer_joining_date = NULL, trainer_salary = NULL, trainer_status = NULL, user_id = NULL,
       archived_reason = 'Personal details erased', erased_at = ?, updated_at = ? WHERE member_id = ?`);
   db.transaction(() => {
     for (const id of new Set(ids)) {
       const m = get.get(id);
       if (!m) continue;
       upd.run(ERASED_NAME, ERASED_PHONE_PREFIX + id, randomBytes(16).toString('base64url'), at, at, id);
+      if (m.user_id) {
+        db.prepare('UPDATE users SET active = 0, updated_at = ? WHERE id = ?').run(at, m.user_id);
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(m.user_id);
+      }
       db.prepare('DELETE FROM messages WHERE member_id = ?').run(id);
       db.prepare('DELETE FROM biometric_enrollments WHERE member_id = ?').run(id);
       db.prepare('DELETE FROM face_enrollments WHERE member_id = ?').run(id);

@@ -66,7 +66,7 @@ test('upgrading a version-4 database backs it up first and keeps every row', () 
     db.close();
     const r = upgradeDatabase(path, { log: () => {} });
     assert.equal(r.upgraded, true);
-    assert.deepEqual(r.applied, [5, 6, 7, 8]);
+    assert.deepEqual(r.applied, [5, 6, 7, 8, 9]);
     assert.ok(existsSync(r.backup));
     const b = new Database(r.backup, { readonly: true });
     assert.equal(b.pragma('user_version', { simple: true }), 4);
@@ -95,10 +95,15 @@ test('entry rules: granted, repeat not double-counted, expired blocked, override
     const exp = enter(EXPIRED);
     assert.equal(exp.outcome, 'expired');
     assert.equal(exp.daysAgo, 3);
-    assert.equal(attendanceCount(db, EXPIRED), 0);
+    assert.equal(attendanceCount(db, EXPIRED), 1, 'expired check-in still logs attendance');
+
+    const expAgain = enter(EXPIRED);
+    assert.equal(expAgain.outcome, 'expired');
+    assert.equal(attendanceCount(db, EXPIRED), 1, 'repeat expired scan within window is not double-counted');
 
     const o = recordAttempt(db, { userId: s.staff.id, method: 'manual', decision: evaluateEntry(db, getMember(db, EXPIRED), { settings }), overrideReason: 'Paying today' });
     assert.equal(o.outcome, 'override');
+    assert.equal(attendanceCount(db, EXPIRED), 1, 'override updates the logged attendance rather than duplicating');
     const row = db.prepare('SELECT * FROM attendances WHERE id = ?').get(o.attendanceId);
     assert.equal(row.override_reason, 'Paying today');
     assert.equal(row.recorded_by, s.staff.id);
@@ -108,7 +113,7 @@ test('entry rules: granted, repeat not double-counted, expired blocked, override
     const arch = evaluateEntry(db, getMember(db, ACTIVE), { settings });
     assert.equal(arch.outcome, 'denied');
     assert.ok(!arch.canOverride, 'archived members cannot be overridden in');
-    assert.equal(db.prepare('SELECT count(*) n FROM access_events').get().n, 4);
+    assert.equal(db.prepare('SELECT count(*) n FROM access_events').get().n, 5);
   } finally { await s.done(); }
 });
 
@@ -127,6 +132,7 @@ test('desk: spoken results for QR scans, search, and staff override', async () =
     const page = await c.get('/checkin');
     assert.equal(page.statusCode, 200);
     assert.match(page.body, /Name, phone, member ID or QR code/);
+    assert.doesNotMatch(page.body, /data-sound-on/, 'sound toggle button removed; sound is always on');
 
     const ok = await json(c, '/checkin', { code: qrOf(s.db, ACTIVE) });
     assert.equal(ok.outcome, 'granted');
@@ -137,6 +143,7 @@ test('desk: spoken results for QR scans, search, and staff override', async () =
     assert.equal(exp.outcome, 'expired');
     assert.equal(exp.say, 'Membership expired');
     assert.match(exp.html, /Let them in anyway/);
+    assert.equal(attendanceCount(s.db, EXPIRED), 1, 'expired scan at desk logs attendance');
 
     const bad = await json(c, '/checkin', { code: 'SRF:ZZZZZZZZZZZZZZZZZZZZZZ' });
     assert.equal(bad.outcome, 'denied');
@@ -148,13 +155,32 @@ test('desk: spoken results for QR scans, search, and staff override', async () =
     assert.equal((search.html.match(/name="member_id"/g) ?? []).length, 2);
     assert.equal(s.db.prepare('SELECT count(*) n FROM access_events').get().n, 3, 'searching is not an attempt');
 
+    // Last-day member gets spoken last-day announcement on every check-in that day.
+    s.db.prepare('UPDATE members SET expiration_date = ? WHERE member_id = ?').run(today(), 'mem00000002');
+    const lastDay1 = await json(c, '/checkin', { code: qrOf(s.db, 'mem00000002') });
+    assert.equal(lastDay1.outcome, 'granted');
+    assert.equal(lastDay1.say, 'Access granted, today is your last day');
+    assert.match(lastDay1.html, /Today is your last day/);
+    const lastDay2 = await json(c, '/checkin', { code: qrOf(s.db, 'mem00000002') });
+    assert.equal(lastDay2.outcome, 'already_in');
+    assert.equal(lastDay2.say, 'Access granted, today is your last day');
+
     const noReason = await json(c, '/checkin/override', { member_id: EXPIRED, method: 'qr', reason: '' });
     assert.equal(noReason.status, 422);
-    assert.equal(attendanceCount(s.db, EXPIRED), 0);
+    assert.equal(attendanceCount(s.db, EXPIRED), 1);
     const over = await json(c, '/checkin/override', { member_id: EXPIRED, method: 'qr', reason: 'Renewing on Friday' });
     assert.equal(over.outcome, 'override');
     assert.equal(over.say, 'Access granted');
     assert.equal(attendanceCount(s.db, EXPIRED), 1);
+
+    // Attendance table and member attendance page show whether each visit had membership or was expired.
+    const attPage = (await c.get('/attendance')).body;
+    assert.match(attPage, />Membership<\/th>/);
+    assert.match(attPage, /Has membership/);
+    assert.match(attPage, /Expired/);
+    const memAtt = (await c.get(`/members/${EXPIRED}/attendance`)).body;
+    assert.match(memAtt, />Membership<\/th>/);
+    assert.match(memAtt, /Expired/);
 
     // Without JavaScript the same post renders the whole page.
     const plain = await c.post('/checkin', { code: qrOf(s.db, ACTIVE) });

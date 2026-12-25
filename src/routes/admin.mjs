@@ -145,7 +145,7 @@ export default async function adminRoutes(app) {
 
         <h2 id="checkin-settings">Check-in desk</h2>
         <div class="form-grid">
-          ${field({ name: 'duplicate_checkin_minutes', label: 'Ignore repeat check-ins within (minutes)', type: 'number', value: v.duplicate_checkin_minutes, error: errors.duplicate_checkin_minutes, required: true, attrs: { min: 1, max: 240 }, hint: 'A second scan in this time still opens with “Access granted” but isn’t counted as another visit.' })}
+          ${field({ name: 'duplicate_checkin_minutes', label: 'Ignore repeat check-ins within (minutes)', type: 'number', value: v.duplicate_checkin_minutes, error: errors.duplicate_checkin_minutes, required: true, attrs: { min: 1, max: 1440 }, hint: 'A second scan in this time still opens with “Access granted” but isn’t counted as another visit.' })}
         </div>
         ${field({ name: 'announce', label: 'Speak the result aloud (“Access granted”, “Access denied”, “Membership expired”)', type: 'checkbox', value: v.announce === 'on' })}
         ${field({ name: 'announce_name', label: 'Also say the member’s first name when access is granted', type: 'checkbox', value: v.announce_name === 'on', hint: 'Others nearby will hear it. Leave off if members prefer privacy.' })}
@@ -321,7 +321,7 @@ export default async function adminRoutes(app) {
     const soon = Number(v.expiring_soon_days);
     if (!Number.isInteger(soon) || soon < 1 || soon > 60) errors.expiring_soon_days = 'Enter a number of days from 1 to 60.';
     const dup = Number(v.duplicate_checkin_minutes);
-    if (!Number.isInteger(dup) || dup < 1 || dup > 240) errors.duplicate_checkin_minutes = 'Enter a number of minutes from 1 to 240.';
+    if (!Number.isInteger(dup) || dup < 1 || dup > 1440) errors.duplicate_checkin_minutes = 'Enter a number of minutes from 1 to 1440.';
     if (!['off', 'mantra', 'test'].includes(v.fingerprint_mode)) errors.fingerprint_mode = 'Choose how fingerprint check-in works.';
     v.mfs100_url = String(v.mfs100_url ?? '').trim();
     // Only this PC: the server must never be pointed at another machine.

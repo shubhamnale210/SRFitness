@@ -9,6 +9,9 @@ import { addDays, displayDate, displayDateTime, isIsoDate, nowStamp, today } fro
 import { rupees, count, displayName, formatPhone, METHOD_LABELS } from '../lib/format.mjs';
 import { audit, diff } from '../lib/audit.mjs';
 import {
+  ATTENDANCE_STATUS_SQL, attendanceMembership,
+} from '../lib/checkin.mjs';
+import {
   RuleError, registerMember, renewMembership, recordDuePayment, renewalPeriod, periodEnd, memberStatus,
   soonDaysOf, normalisePhone, isValidPhone, newQrToken, validateMoney,
 } from '../lib/memberships.mjs';
@@ -147,7 +150,7 @@ export default async function memberRoutes(app) {
                 <td data-label="Phone" class="nowrap">${formatPhone(m.phone_number)}</td>
                 <td data-label="Registered" class="nowrap">${m.registration_date_approx ? html`<span title="Imported: on or before this date">≤ ${displayDate(m.registration_date)}</span>` : displayDate(m.registration_date)}</td>
                 <td data-label="Expires" class="nowrap">${displayDate(m.expiration_date)}</td>
-                <td data-label="Status">${badge(memberStatus(m, { today: t, soonDays }))}</td>
+                <td data-label="Status">${badge(memberStatus(m, { today: t, soonDays }))}${m.is_trainer ? html` <span class="badge badge-ok">Trainer</span>` : ''}</td>
                 <td data-label="Due" class="num">${m.balance > 0 ? rupees(m.balance) : '—'}</td>
                 <td data-label="Last visit" class="nowrap">${m.last_visit ? displayDate(m.last_visit) : '—'}</td>
               </tr>`)}
@@ -276,7 +279,7 @@ export default async function memberRoutes(app) {
 
     return reply.page({
       title: displayName(m.name), active: 'members', crumbs: [{ href: '/members', label: 'Members' }],
-      heading: html`<span class="member-head">${avatar(m)}<span>${displayName(m.name)} ${badge(status)}</span></span>`,
+      heading: html`<span class="member-head">${avatar(m)}<span>${displayName(m.name)} ${badge(status)}${m.is_trainer ? html` <span class="badge badge-ok">${m.trainer_status === 'active' ? 'Trainer' : 'Trainer (inactive)'}</span>` : ''}</span></span>`,
       notice: req.query.n === 'member_created' || req.query.n === 'renewed'
         ? { kind: 'success', text: html`${req.query.n === 'renewed' ? 'Membership renewed.' : 'Member registered.'} ${receiptId ? html`<a href="/payments/${receiptId}/receipt">Open receipt</a>` : 'No payment was recorded.'}` }
         : undefined,
@@ -284,7 +287,8 @@ export default async function memberRoutes(app) {
         : m.status === 'archived'
         ? html`<form class="inline-form" method="post" action="/members/${m.member_id}/restore">${csrfField(req)}<button class="btn btn-primary" type="submit">Restore member</button></form>`
         : html`<a class="btn btn-primary" href="/members/${m.member_id}/renew">Renew</a>
-               <a class="btn" href="/members/${m.member_id}/edit">Edit</a>`,
+               <a class="btn" href="/members/${m.member_id}/edit">Edit</a>
+               ${owner ? (m.is_trainer ? html`<a class="btn" href="/trainers/${m.member_id}">Trainer profile</a>` : html`<a class="btn" href="/trainers/from-member/${m.member_id}">Make trainer</a>`) : ''}`,
       body: html`
         ${issues.length ? html`<div class="notice notice-warn"><strong>Imported data to check:</strong>
           <ul>${issues.map((i) => html`<li>${i.detail} <a href="/data-issues/${i.id}">Review</a></li>`)}</ul></div>` : ''}
@@ -297,7 +301,7 @@ export default async function memberRoutes(app) {
               <dt>Registered</dt><dd>${m.registration_date_approx ? html`On or before ${displayDate(m.registration_date)} <span class="muted">(joined before records began)</span>` : displayDate(m.registration_date)}</dd>
               <dt>Membership expires</dt><dd><strong>${displayDate(m.expiration_date)}</strong>${legacyExpiryDiffers ? html` <span class="muted">(imported as ${displayDate(m.legacy_expiration_date)})</span>` : ''}</dd>
               <dt>Outstanding</dt><dd>${balance > 0 ? html`<strong>${rupees(balance)}</strong>` : '₹0'}${periods.some((p) => p.source === 'legacy') ? html` <span class="muted">· dues before this system are unknown</span>` : ''}</dd>
-              <dt>Total paid</dt><dd>${rupees(totalPaid)} <span class="muted">across ${payments.filter((p) => p.kind === 'payment').length} payments</span></dd>
+              ${owner ? html`<dt>Total paid</dt><dd>${rupees(totalPaid)} <span class="muted">across ${payments.filter((p) => p.kind === 'payment').length} payments</span></dd>` : ''}
               ${m.erased_at ? '' : html`<dt>WhatsApp reminders</dt><dd>${m.whatsapp_opt_in === 1 ? `Agreed ${displayDate(m.whatsapp_opt_in_at?.slice(0, 10))}` : m.whatsapp_opt_in === 0 ? `Declined ${m.whatsapp_opt_in_at ? displayDate(m.whatsapp_opt_in_at.slice(0, 10)) : ''}` : m.whatsapp_opt_in_requested_at ? `Asked ${displayDate(m.whatsapp_opt_in_requested_at.slice(0, 10))}, no reply yet` : 'Not asked yet'}
                 <form class="btn-row" method="post" action="/members/${m.member_id}/whatsapp">${csrfField(req)}
                   ${m.whatsapp_opt_in !== 1 ? html`<button class="btn" name="answer" value="yes" type="submit">Record: agreed</button>` : ''}
@@ -332,13 +336,13 @@ export default async function memberRoutes(app) {
             ${m.status !== 'archived' ? html`<a href="/members/${m.member_id}/renew">Renew membership</a>` : ''}</div>
           ${periods.length === 0 ? html`<p class="muted">No membership periods recorded.</p>` : html`
           <div class="table-wrap"><table class="table-responsive">
-            <thead><tr><th scope="col">Plan</th><th scope="col">Starts</th><th scope="col">Ends</th><th scope="col" class="num">Due</th><th scope="col" class="num">Paid</th><th scope="col" class="num">Balance</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Plan</th><th scope="col">Starts</th><th scope="col">Ends</th>${owner ? html`<th scope="col" class="num">Due</th><th scope="col" class="num">Paid</th>` : ''}<th scope="col" class="num">Balance</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
             <tbody>${periods.slice(periodPg.offset, periodPg.offset + periodPg.per).map((p) => html`<tr>
               <td data-label="Plan">${p.plan_label}${p.notes ? html`<br><span class="muted">${p.notes}</span>` : ''}</td>
               <td data-label="Starts" class="nowrap">${p.start_date ? displayDate(p.start_date) : html`<span class="muted">Not recorded</span>`}</td>
               <td data-label="Ends" class="nowrap">${displayDate(p.end_date)}</td>
-              <td data-label="Due" class="num">${p.amount_due === null ? html`<span class="muted">Unknown</span>` : rupees(p.amount_due)}</td>
-              <td data-label="Paid" class="num">${rupees(p.paid)}</td>
+              ${owner ? html`<td data-label="Due" class="num">${p.amount_due === null ? html`<span class="muted">Unknown</span>` : rupees(p.amount_due)}</td>
+              <td data-label="Paid" class="num">${rupees(p.paid)}</td>` : ''}
               <td data-label="Balance" class="num">${p.balance === null ? html`<span class="muted">Unknown</span>` : p.balance > 0 ? html`<strong>${rupees(p.balance)}</strong>` : '₹0'}</td>
               <td>${p.balance > 0 ? html`<a href="/members/${m.member_id}/pay?membership=${p.id}">Record payment</a>` : ''}</td>
             </tr>`)}</tbody>
@@ -346,9 +350,9 @@ export default async function memberRoutes(app) {
           ${pagination({ ...periodPg, query: { pays: payPg.page > 1 ? payPg.page : '' }, path: `/members/${m.member_id}`, noun: 'periods', anchor: '#periods' })}`}
         </section>
 
-        <section class="panel" id="payments" aria-labelledby="h-payments">
+        ${owner ? html`<section class="panel" id="payments" aria-labelledby="h-payments">
           <div class="panel-head"><h2 id="h-payments">Payments</h2>
-            ${owner ? html`<a href="/members/${m.member_id}/refund">Record a refund</a>` : ''}</div>
+            <a href="/members/${m.member_id}/refund">Record a refund</a></div>
           ${payments.length === 0 ? html`<p class="muted">No payments recorded.</p>` : html`
           <div class="table-wrap"><table class="table-responsive">
             <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" class="num">Amount</th><th scope="col">Method</th><th scope="col">Receipt / reference</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
@@ -359,11 +363,11 @@ export default async function memberRoutes(app) {
               <td data-label="Method">${METHOD_LABELS[p.method]}</td>
               <td data-label="Receipt">${p.receipt_no ? html`<span class="mono">${p.receipt_no}</span>` : p.source === 'legacy' ? html`<span class="muted">Legacy #${p.legacy_transaction_id}</span>` : ''}${p.reference ? html`<br><span class="mono">${p.reference}</span>` : ''}</td>
               <td class="nowrap">${p.kind === 'payment' ? html`<a href="/payments/${p.id}/receipt">Receipt</a>` : ''}
-                ${owner && p.kind === 'payment' && !p.reversed_by && p.amount > 0 ? html` · <a href="/payments/${p.id}/reverse">Reverse</a>` : ''}</td>
+                ${p.kind === 'payment' && !p.reversed_by && p.amount > 0 ? html` · <a href="/payments/${p.id}/reverse">Reverse</a>` : ''}</td>
             </tr>`)}</tbody>
           </table></div>
           ${pagination({ ...payPg, query: { periods: periodPg.page > 1 ? periodPg.page : '' }, path: `/members/${m.member_id}`, noun: 'payments', anchor: '#payments' })}`}
-        </section>
+        </section>` : ''}
 
         <section class="panel" aria-labelledby="h-visits">
           <div class="panel-head"><h2 id="h-visits">Attendance</h2><a href="/members/${m.member_id}/attendance">Full history</a></div>
@@ -590,7 +594,13 @@ export default async function memberRoutes(app) {
     const reason = String(req.body.reason ?? '').trim();
     if (!reason) return reply.code(422).page({ title: `Archive ${displayName(m.name)}?`, active: 'members', body: archiveForm(req, m, { reason: 'Give a reason.' }) });
     db.transaction(() => {
-      db.prepare(`UPDATE members SET status = 'archived', archived_at = ?, archived_reason = ?, updated_at = ? WHERE member_id = ?`).run(nowStamp(), reason, nowStamp(), m.member_id);
+      db.prepare(`UPDATE members SET status = 'archived', archived_at = ?, archived_reason = ?,
+          trainer_status = CASE WHEN is_trainer = 1 THEN 'inactive' ELSE trainer_status END, updated_at = ? WHERE member_id = ?`)
+        .run(nowStamp(), reason, nowStamp(), m.member_id);
+      if (m.user_id) {
+        db.prepare('UPDATE users SET active = 0, updated_at = ? WHERE id = ?').run(nowStamp(), m.user_id);
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(m.user_id);
+      }
       audit(db, { userId: req.user.id, action: 'archive_member', entity: 'member', entityId: m.member_id, details: { reason } });
       revokeAll(db, { memberId: m.member_id, userId: req.user.id, reason: `Member archived: ${reason}`.slice(0, 200) });
       revokeFaces(db, { memberId: m.member_id, userId: req.user.id, reason: `Member archived: ${reason}`.slice(0, 200) });
@@ -612,7 +622,8 @@ export default async function memberRoutes(app) {
       (SELECT count(*) FROM payments WHERE member_id = @id) payments,
       (SELECT count(*) FROM attendances WHERE member_id = @id) visits,
       (SELECT count(*) FROM memberships WHERE member_id = @id) periods,
-      (SELECT count(*) FROM transactions WHERE member_id = @id) legacy`).get({ id });
+      (SELECT count(*) FROM transactions WHERE member_id = @id) legacy,
+      (SELECT count(*) FROM trainer_payments WHERE trainer_id = @id) salaries`).get({ id });
 
   app.get('/members/:id/delete', { preHandler: app.requireOwner }, async (req, reply) => {
     const m = getMember(req.params.id);
@@ -621,7 +632,7 @@ export default async function memberRoutes(app) {
   });
   const deleteForm = (req, m, errors) => {
     const h = historyCounts(m.member_id);
-    const hasHistory = h.payments + h.visits + h.periods + h.legacy > 0;
+    const hasHistory = h.payments + h.visits + h.periods + h.legacy + h.salaries > 0;
     return hasHistory ? html`<div class="panel narrow">
         <p>${displayName(m.name)} can’t be deleted because they have ${count(h.payments)} payments, ${count(h.visits)} visits and ${count(h.periods)} membership periods on record. Financial and attendance history must be kept.</p>
         <p>Archive the member instead: they’ll be hidden from lists and blocked from check-in.</p>
@@ -642,7 +653,7 @@ export default async function memberRoutes(app) {
     if (req.body.confirm_id !== m.member_id) errors.confirm_id = 'The member ID doesn’t match.';
     if (!String(req.body.reason ?? '').trim()) errors.reason = 'Give a reason.';
     const h = historyCounts(m.member_id);
-    if (h.payments + h.visits + h.periods + h.legacy > 0) errors.confirm_id = 'This member has history and can only be archived.';
+    if (h.payments + h.visits + h.periods + h.legacy + h.salaries > 0) errors.confirm_id = 'This member has history and can only be archived.';
     if (Object.keys(errors).length) return reply.code(422).page({ title: `Delete ${displayName(m.name)}?`, active: 'members', body: deleteForm(req, m, errors) });
     db.transaction(() => {
       audit(db, { userId: req.user.id, action: 'delete_member', entity: 'member', entityId: m.member_id, details: { before: m, reason: req.body.reason.trim() } });
@@ -734,7 +745,7 @@ export default async function memberRoutes(app) {
     if (!m) return notFound(reply);
     const total = db.prepare('SELECT count(*) n FROM attendances WHERE member_id = ?').get(m.member_id).n;
     const pg = paging(req.query, total);
-    const rows = db.prepare('SELECT id, check_in FROM attendances WHERE member_id = ? ORDER BY check_in DESC LIMIT ? OFFSET ?').all(m.member_id, pg.per, pg.offset);
+    const rows = db.prepare(`SELECT a.id, a.check_in, ${ATTENDANCE_STATUS_SQL} FROM attendances a JOIN members m ON m.member_id = a.member_id WHERE a.member_id = ? ORDER BY a.check_in DESC LIMIT ? OFFSET ?`).all(m.member_id, pg.per, pg.offset);
     const byMonth = db.prepare(`SELECT substr(check_in, 1, 7) month, count(*) n FROM attendances WHERE member_id = ? GROUP BY 1 ORDER BY 1 DESC LIMIT 12`).all(m.member_id);
     return reply.page({ title: `Attendance: ${displayName(m.name)}`, active: 'members', crumbs: [{ href: '/members', label: 'Members' }, { href: `/members/${m.member_id}`, label: displayName(m.name) }],
       body: html`
@@ -743,7 +754,7 @@ export default async function memberRoutes(app) {
             ${byMonth.length ? html`<table><thead><tr><th scope="col">Month</th><th scope="col" class="num">Visits</th></tr></thead><tbody>${byMonth.map((r) => html`<tr><td>${displayDate(r.month + '-01').replace(/^1 /, '')}</td><td class="num">${r.n}</td></tr>`)}</tbody></table>` : html`<p class="muted">No visits.</p>`}
           </section>
           <section class="panel"><h2>Every check-in</h2>
-            ${rows.length ? html`<table><thead><tr><th scope="col">Date and time</th></tr></thead><tbody>${rows.map((r) => html`<tr><td>${displayDateTime(r.check_in)}</td></tr>`)}</tbody></table>
+            ${rows.length ? html`<table><thead><tr><th scope="col">Date and time</th><th scope="col">Membership</th></tr></thead><tbody>${rows.map((r) => html`<tr><td>${displayDateTime(r.check_in)}</td><td>${badge(attendanceMembership(r).key)}</td></tr>`)}</tbody></table>
             ${pagination({ ...pg, path: `/members/${m.member_id}/attendance`, noun: 'visits' })}` : html`<p class="muted">No visits.</p>`}
           </section>
         </div>` });

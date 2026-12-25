@@ -67,13 +67,19 @@ test('pages need a session; staff cannot open owner pages', async () => {
     assert.match(anon.headers.location, /^\/login/);
     const c = new Client(s.app);
     await c.login('desk');
-    for (const url of ['/trainers', '/staff', '/settings', '/data-issues', '/audit', '/members/export.csv', '/payments/export.csv', '/members/mem00000002/delete']) {
+    for (const url of ['/payments', '/trainers', '/staff', '/settings', '/data-issues', '/audit', '/members/export.csv', '/payments/export.csv', '/members/mem00000002/delete']) {
       assert.equal((await c.get(url)).statusCode, 403, url);
     }
-    for (const url of ['/', '/members', '/members/new', '/payments', '/attendance', '/members/mem00000001']) {
+    for (const url of ['/', '/members', '/members/new', '/attendance', '/members/mem00000001']) {
       assert.equal((await c.get(url)).statusCode, 200, url);
     }
-    assert.doesNotMatch((await c.get('/')).body, /href="\/trainers"/, 'owner-only links are hidden from staff');
+    const dash = (await c.get('/')).body;
+    assert.doesNotMatch(dash, /href="\/trainers"/, 'owner-only links are hidden from staff');
+    assert.doesNotMatch(dash, /Collected today|How members paid|Recent payments/, 'payment totals are hidden from staff');
+    assert.match(dash, /Payments due/, 'staff still see who owes payment');
+    const prof = (await c.get('/members/mem00000001')).body;
+    assert.doesNotMatch(prof, /Total paid|id="payments"/, 'member payment totals and history hidden from staff');
+    assert.match(prof, /Outstanding/, 'staff still see member outstanding balance');
   } finally { await s.done(); }
 });
 
@@ -266,23 +272,53 @@ test('search finds members by name, ID and phone; dashboard cards link to filter
   } finally { await s.done(); }
 });
 
-test('trainers are separate from members; removal blocked once salary is recorded', async () => {
+test('trainers share the member record, support staff login, check-in, and member promotion; removal blocked once salary is recorded', async () => {
   const s = await setup();
   try {
     const c = new Client(s.app);
     await c.login('owner');
     await c.get('/trainers/new');
-    const r = await c.post('/trainers/new', { name: 'Vikram Singh', phone_number: '9988776655', joining_date: '2025-06-01', salary: '15000' });
+    const r = await c.post('/trainers/new', {
+      name: 'Vikram Singh', phone_number: '9988776655', joining_date: '2025-06-01', salary: '15000',
+      create_login: '1', username: 'vikram', password: 'a trainer password', confirm: 'a trainer password',
+    });
     assert.equal(r.headers.location, '/trainers/TR-0001?n=trainer_created');
-    assert.equal(s.db.prepare(`SELECT count(*) n FROM members WHERE name LIKE '%Vikram%'`).get().n, 0);
+    const trainerRow = s.db.prepare(`SELECT * FROM members WHERE member_id = 'TR-0001'`).get();
+    assert.equal(trainerRow.is_trainer, 1);
+    assert.equal(trainerRow.trainer_status, 'active');
+    assert.ok(trainerRow.user_id, 'trainer linked to a staff user account');
+
+    // Trainer can sign in with staff access, and cannot open owner pages.
+    const tClient = new Client(s.app);
+    await tClient.login('vikram', 'a trainer password');
+    assert.equal((await tClient.get('/checkin')).statusCode, 200);
+    assert.equal((await tClient.get('/payments')).statusCode, 403);
+
+    // Trainer checks in at the desk in one scan without a paid membership, marking attendance.
+    const qr = 'SRF:' + trainerRow.qr_token;
+    const ciRes = await tClient.post('/checkin', { code: qr });
+    assert.equal(ciRes.statusCode, 200);
+    assert.match(ciRes.body, /Access granted/);
+    assert.equal(s.db.prepare(`SELECT count(*) n FROM attendances WHERE member_id = 'TR-0001'`).get().n, 1);
+
+    // Move an existing member to trainer while preserving their member ID and history.
+    await c.get('/trainers/from-member/mem00000001');
+    const prom = await c.post('/trainers/from-member/mem00000001', { email: 'asha@gym.in', joining_date: '2026-01-01', salary: '12000' });
+    assert.equal(prom.headers.location, '/trainers/mem00000001?n=trainer_promoted');
+    assert.equal(s.db.prepare(`SELECT is_trainer FROM members WHERE member_id = 'mem00000001'`).get().is_trainer, 1);
+
+    // Settings duplicate check-in window accepts up to 1440 minutes and rejects 1441.
     await c.get('/settings');
-    assert.equal((await c.post('/settings', { ...SETTINGS_FORM, salary_module: '1' })).statusCode, 302);
+    assert.equal((await c.post('/settings', { ...SETTINGS_FORM, salary_module: '1', duplicate_checkin_minutes: '1440' })).statusCode, 302);
+    assert.equal((await c.post('/settings', { ...SETTINGS_FORM, salary_module: '1', duplicate_checkin_minutes: '1441' })).statusCode, 422);
+
     await c.get('/trainers/TR-0001/salary');
     assert.equal((await c.post('/trainers/TR-0001/salary', { period: '2026-11', amount: '15000', method: 'bank', reference: 'NEFT123' })).statusCode, 302);
     await c.get('/trainers/TR-0001');
     assert.equal((await c.post('/trainers/TR-0001/delete', {})).statusCode, 409);
     assert.equal((await c.post('/trainers/TR-0001/status', { status: 'inactive' })).statusCode, 302);
-    assert.equal(s.db.prepare(`SELECT status FROM trainers`).get().status, 'inactive');
+    assert.equal(s.db.prepare(`SELECT trainer_status FROM members WHERE member_id = 'TR-0001'`).get().trainer_status, 'inactive');
+    assert.equal(s.db.prepare(`SELECT active FROM users WHERE id = ?`).get(trainerRow.user_id).active, 0, 'inactive trainer login is switched off');
   } finally { await s.done(); }
 });
 

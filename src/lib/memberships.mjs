@@ -241,6 +241,7 @@ export function recordRefund(db, user, memberId, { amount, method, reference, re
 /** Membership status for display. */
 export function memberStatus(member, { today = todayIST(), soonDays = 7 } = {}) {
   if (member.status === 'archived') return 'archived';
+  if (member.is_trainer === 1 && member.trainer_status === 'active' && !member.expiration_date) return 'active';
   if (!member.expiration_date) return 'none';
   if (member.expiration_date < today) return 'expired';
   if (member.expiration_date <= addDays(today, soonDays)) return 'expiring';

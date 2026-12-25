@@ -10,31 +10,9 @@
   // Ready for a USB QR scanner without scrolling the camera out of view.
   if (scanInput && !document.querySelector('[aria-invalid="true"]')) scanInput.focus({ preventScroll: true });
 
-  // ----- Sound ------------------------------------------------------------------------
-  const soundBtn = $('[data-sound-on]');
-  const soundStatus = $('[data-sound-status]');
-  let soundOn = localStorage.getItem('srf-desk-sound') !== 'off';
+  // ----- Sound (always on; unlocks on first user interaction) -------------------------
+  const soundOn = true;
   let audio = null;
-  const panel = $('[data-sound-panel]');
-  if (panel) panel.hidden = false;
-
-  function setSound(on) {
-    soundOn = on;
-    localStorage.setItem('srf-desk-sound', on ? 'on' : 'off');
-    if (soundBtn) {
-      soundBtn.setAttribute('aria-pressed', String(on));
-      soundBtn.textContent = on ? 'Sound is on (turn off)' : 'Turn on sound';
-    }
-    if (soundStatus) soundStatus.textContent = on ? 'Results are spoken aloud through this PC’s speakers.' : 'Sound is off. Results are shown on screen only.';
-  }
-  if (soundBtn) {
-    setSound(soundOn);
-    soundBtn.addEventListener('click', () => {
-      const on = soundBtn.getAttribute('aria-pressed') !== 'true';
-      setSound(on);
-      if (on) { unlockAudio(); speak('Sound on', null); }
-    });
-  }
   function unlockAudio() {
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();

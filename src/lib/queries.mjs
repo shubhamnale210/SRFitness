@@ -24,9 +24,9 @@ export function listMembers(db, { q = '', filter = 'all', sort = 'name', dir = '
   const params = {};
   const soon = addDays(today, soonDays);
   switch (filter) {
-    case 'active': where.push(`m.status = 'active' AND m.expiration_date >= @today`); break;
+    case 'active': where.push(`m.status = 'active' AND (m.expiration_date >= @today OR (m.is_trainer = 1 AND m.trainer_status = 'active'))`); break;
     case 'expiring': where.push(`m.status = 'active' AND m.expiration_date BETWEEN @today AND @soon`); break;
-    case 'expired': where.push(`m.status = 'active' AND (m.expiration_date < @today OR m.expiration_date IS NULL)`); break;
+    case 'expired': where.push(`m.status = 'active' AND NOT (m.is_trainer = 1 AND m.trainer_status = 'active') AND (m.expiration_date < @today OR m.expiration_date IS NULL)`); break;
     case 'unpaid': where.push(`m.status = 'active' AND ${BALANCE} > 0`); break;
     case 'archived': where.push(`m.status = 'archived'`); break;
     default: where.push(`m.status = 'active'`); filter = 'all';
@@ -49,7 +49,7 @@ export function listMembers(db, { q = '', filter = 'all', sort = 'name', dir = '
   const pages = Math.max(1, Math.ceil(total / perPage));
   const p = Math.min(Math.max(1, Number(page) || 1), pages);
   const rows = db.prepare(`SELECT m.member_id, m.name, m.phone_number, m.registration_date, m.registration_date_approx,
-      m.expiration_date, m.status, m.photo_path, m.updated_at, ${BALANCE} AS balance,
+      m.expiration_date, m.status, m.photo_path, m.updated_at, m.is_trainer, m.trainer_status, ${BALANCE} AS balance,
       (SELECT max(check_in) FROM attendances a WHERE a.member_id = m.member_id) AS last_visit
     FROM members m ${whereSql}
     ORDER BY ${sortCol} ${direction} NULLS LAST, m.member_id
@@ -62,9 +62,9 @@ export function memberCounts(db, { soonDays = 7, today = todayIST() } = {}) {
   const soon = addDays(today, soonDays);
   return db.prepare(`SELECT
       sum(status = 'active') AS "all",
-      sum(status = 'active' AND expiration_date >= @today) AS active,
+      sum(status = 'active' AND (expiration_date >= @today OR (is_trainer = 1 AND trainer_status = 'active'))) AS active,
       sum(status = 'active' AND expiration_date BETWEEN @today AND @soon) AS expiring,
-      sum(status = 'active' AND (expiration_date < @today OR expiration_date IS NULL)) AS expired,
+      sum(status = 'active' AND NOT (is_trainer = 1 AND trainer_status = 'active') AND (expiration_date < @today OR expiration_date IS NULL)) AS expired,
       (SELECT count(DISTINCT b.member_id) FROM membership_balances b JOIN members m2 ON m2.member_id = b.member_id
         WHERE b.balance > 0 AND m2.status = 'active') AS unpaid,
       sum(status = 'archived') AS archived

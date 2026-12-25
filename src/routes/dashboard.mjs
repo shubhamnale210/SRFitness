@@ -4,7 +4,8 @@ import { count, displayName, rupees, METHOD_LABELS } from '../lib/format.mjs';
 import { soonDaysOf } from '../lib/memberships.mjs';
 import { memberCounts } from '../lib/queries.mjs';
 import { barChart } from '../views/charts.mjs';
-import { person } from '../views/layout.mjs';
+import { badge, person } from '../views/layout.mjs';
+import { ATTENDANCE_STATUS_SQL, attendanceMembership } from '../lib/checkin.mjs';
 
 /** Stacked bar drawn in SVG (sizes are attributes, so the strict CSP holds). Decorative: the list below has the numbers. */
 function shareBar(values) {
@@ -26,15 +27,16 @@ export default async function dashboardRoutes(app) {
   const { db } = app;
 
   app.get('/', async (req, reply) => {
+    const owner = req.user.role === 'owner';
     const t = today();
     const soonDays = soonDaysOf(req.settings);
     const monthStart = t.slice(0, 8) + '01';
     const c = memberCounts(db, { soonDays });
-    const money = db.prepare(`SELECT
+    const money = owner ? db.prepare(`SELECT
         coalesce(sum(CASE WHEN date(paid_at) = @t THEN amount END), 0) today,
         coalesce(sum(CASE WHEN date(paid_at) >= @m THEN amount END), 0) month,
         coalesce(sum(amount), 0) alltime
-      FROM payments`).get({ t, m: monthStart });
+      FROM payments`).get({ t, m: monthStart }) : null;
     const outstanding = db.prepare(`SELECT coalesce(sum(b.balance), 0) s, count(DISTINCT b.member_id) n FROM membership_balances b
       JOIN members m ON m.member_id = b.member_id WHERE b.balance > 0 AND m.status = 'active'`).get();
     const att = db.prepare(`SELECT count(*) n, count(DISTINCT member_id) u FROM attendances WHERE check_in >= ? AND check_in < ?`).get(t, addDays(t, 1));
@@ -46,8 +48,8 @@ export default async function dashboardRoutes(app) {
     const failedMsgs = db.prepare(`SELECT count(*) n FROM messages WHERE status = 'failed'`).get().n;
     const staleDays = lastActivity ? daysBetween(lastActivity.slice(0, 10), t) : null;
 
-    const recentPayments = db.prepare(`SELECT p.*, m.name FROM payments p JOIN members m USING (member_id) ORDER BY p.paid_at DESC, p.id DESC LIMIT 8`).all();
-    const recentVisits = db.prepare(`SELECT a.check_in, a.member_id, a.method, m.name, m.expiration_date FROM attendances a JOIN members m USING (member_id) ORDER BY a.check_in DESC LIMIT 8`).all();
+    const recentPayments = owner ? db.prepare(`SELECT p.*, m.name FROM payments p JOIN members m USING (member_id) ORDER BY p.paid_at DESC, p.id DESC LIMIT 8`).all() : [];
+    const recentVisits = db.prepare(`SELECT a.id, a.check_in, a.member_id, a.method, m.name, ${ATTENDANCE_STATUS_SQL} FROM attendances a JOIN members m USING (member_id) ORDER BY a.check_in DESC LIMIT 8`).all();
     const upcoming = db.prepare(`SELECT member_id, name, phone_number, expiration_date FROM members WHERE status = 'active' AND expiration_date BETWEEN ? AND ? ORDER BY expiration_date, name LIMIT 8`).all(t, addDays(t, soonDays));
     const latest = db.prepare(`SELECT member_id, name, registration_date, registration_date_approx FROM members ORDER BY registration_date DESC, created_at DESC LIMIT 8`).all();
 
@@ -56,8 +58,8 @@ export default async function dashboardRoutes(app) {
     const dayCounts = new Map(db.prepare(`SELECT date(check_in) d, count(*) n FROM attendances WHERE check_in >= ? GROUP BY 1`).all(days[0]).map((r) => [r.d, r.n]));
     const months = Array.from({ length: 12 }, (_, i) => addMonths(monthStart, i - 11).slice(0, 7));
     const monthAtt = new Map(db.prepare(`SELECT substr(check_in, 1, 7) m, count(*) n FROM attendances WHERE check_in >= ? GROUP BY 1`).all(months[0] + '-01').map((r) => [r.m, r.n]));
-    const monthRev = new Map(db.prepare(`SELECT substr(paid_at, 1, 7) m, coalesce(sum(amount), 0) s FROM payments WHERE paid_at >= ? GROUP BY 1`).all(months[0] + '-01').map((r) => [r.m, r.s]));
-    const methods = db.prepare(`SELECT method, coalesce(sum(amount), 0) s, count(*) n FROM payments WHERE paid_at >= ? AND kind = 'payment' GROUP BY 1 ORDER BY 2 DESC`).all(months[0] + '-01');
+    const monthRev = owner ? new Map(db.prepare(`SELECT substr(paid_at, 1, 7) m, coalesce(sum(amount), 0) s FROM payments WHERE paid_at >= ? GROUP BY 1`).all(months[0] + '-01').map((r) => [r.m, r.s])) : new Map();
+    const methods = owner ? db.prepare(`SELECT method, coalesce(sum(amount), 0) s, count(*) n FROM payments WHERE paid_at >= ? AND kind = 'payment' GROUP BY 1 ORDER BY 2 DESC`).all(months[0] + '-01') : [];
     const methodTotal = methods.reduce((s, m) => s + m.s, 0);
     const monthLabel = (ym) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
 
@@ -77,9 +79,11 @@ export default async function dashboardRoutes(app) {
         <div class="stats">
           ${stat('/members?filter=active', 'Active memberships', count(c.active), `${count(c.all)} registered`, 'stat-ok')}
           ${stat(`/attendance?from=${t}&to=${t}`, 'Check-ins today', count(att.n), `${count(att.u)} different member${att.u === 1 ? '' : 's'}`, 'stat-brand')}
-          ${stat(`/payments?from=${t}&to=${t}`, 'Collected today', rupees(money.today), `${rupees(money.month)} this month`, 'stat-brand')}
+          ${owner ? stat(`/payments?from=${t}&to=${t}`, 'Collected today', rupees(money.today), `${rupees(money.month)} this month`, 'stat-brand') : ''}
           ${stat('/members?filter=expiring&sort=expiry', `Expiring in ${soonDays} days`, count(c.expiring), `${count(c.expired)} already expired`, 'stat-warn')}
-          ${stat('/members?filter=unpaid&sort=balance&dir=desc', 'Outstanding dues', rupees(outstanding.s), `${count(outstanding.n)} member${outstanding.n === 1 ? '' : 's'} owe money`, outstanding.s ? 'stat-warn' : '')}
+          ${owner
+            ? stat('/members?filter=unpaid&sort=balance&dir=desc', 'Outstanding dues', rupees(outstanding.s), `${count(outstanding.n)} member${outstanding.n === 1 ? '' : 's'} owe money`, outstanding.s ? 'stat-warn' : '')
+            : stat('/members?filter=unpaid&sort=balance&dir=desc', 'Payments due', `${count(outstanding.n)} member${outstanding.n === 1 ? '' : 's'}`, 'Members who owe a balance', outstanding.n ? 'stat-warn' : '')}
         </div>
 
         <div class="dash">
@@ -92,10 +96,11 @@ export default async function dashboardRoutes(app) {
               <div class="panel-head"><h2 id="h-l3">Recent check-ins</h2><a href="/attendance?from=${addDays(t, -6)}&to=${t}">See all</a></div>
               ${recentVisits.length ? html`<div class="table-wrap"><table class="table-responsive">
                 <caption class="visually-hidden">The last ${recentVisits.length} check-ins</caption>
-                <thead><tr><th scope="col">Member</th><th scope="col">Checked in</th><th scope="col">How</th><th scope="col">Membership ends</th></tr></thead>
+                <thead><tr><th scope="col">Member</th><th scope="col">Checked in</th><th scope="col">Membership</th><th scope="col">How</th><th scope="col">Membership ends</th></tr></thead>
                 <tbody>${recentVisits.map((a) => html`<tr>
                   <td data-label="Member">${person({ name: displayName(a.name), href: `/members/${a.member_id}` })}</td>
                   <td data-label="Checked in" class="nowrap">${displayDateTime(a.check_in)}</td>
+                  <td data-label="Membership">${badge(attendanceMembership(a).key)}</td>
                   <td data-label="How">${METHOD_IN[a.method] ?? 'Imported'}</td>
                   <td data-label="Membership ends" class="nowrap">${a.expiration_date ? displayDate(a.expiration_date) : '—'}</td>
                 </tr>`)}</tbody></table></div>` : html`<p class="muted">No check-ins yet.</p>`}
@@ -122,7 +127,7 @@ export default async function dashboardRoutes(app) {
               <p><a class="btn btn-block" href="/members?filter=expired&sort=expiry&dir=desc">See ${count(c.expired)} expired members</a></p>`}
             </section>
 
-            <section class="panel" aria-labelledby="h-c3">
+            ${owner ? html`<section class="panel" aria-labelledby="h-c3">
               <div class="panel-head"><h2 id="h-c3">Collections</h2><a href="/payments?from=${monthStart}&to=${t}">Payments</a></div>
               <p class="big-figure">${rupees(money.month)}</p>
               <p class="hint">This month · ${rupees(money.alltime)} all time, including imported history</p>
@@ -139,7 +144,7 @@ export default async function dashboardRoutes(app) {
 
             <section class="panel" aria-labelledby="h-l2"><div class="panel-head"><h2 id="h-l2">Recent payments</h2><a href="/payments?from=2000-01-01&to=${t}">See all</a></div>
               ${recentPayments.length ? html`<ul class="row-list">${recentPayments.slice(0, 6).map((p) => html`<li>${person({ name: displayName(p.name), href: `/members/${p.member_id}`, sub: `${METHOD_LABELS[p.method]} · ${displayDateTime(p.paid_at)}` })}<span class="meta"><a href="/payments/${p.id}/receipt"><span class="visually-hidden">Receipt for </span>${rupees(p.amount)}</a></span></li>`)}</ul>` : html`<p class="muted">No payments yet.</p>`}
-            </section>
+            </section>` : ''}
           </div>
         </div>`,
     });

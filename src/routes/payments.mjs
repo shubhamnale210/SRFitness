@@ -46,7 +46,7 @@ export default async function paymentRoutes(app) {
   const notFound = (reply) => reply.code(404).page({ title: 'Payment not found', body: html`<p>No payment has that number.</p><p><a class="btn" href="/payments">Back to payments</a></p>` });
 
   // ----- Transaction list -------------------------------------------------------
-  app.get('/payments', async (req, reply) => {
+  app.get('/payments', { preHandler: app.requireOwner }, async (req, reply) => {
     const t = today();
     const from = dateParam(req.query.from, t.slice(0, 8) + '01');
     const to = dateParam(req.query.to, t);
@@ -126,7 +126,7 @@ export default async function paymentRoutes(app) {
     const isLegacy = p.source === 'legacy';
     return reply.page({
       title: p.receipt_no ? `Receipt ${p.receipt_no}` : `Payment #${p.id}`, active: 'payments',
-      crumbs: [{ href: '/payments', label: 'Payments' }, { href: `/members/${p.member_id}`, label: displayName(p.name) }],
+      crumbs: [...(req.user.role === 'owner' ? [{ href: '/payments', label: 'Payments' }] : [{ href: '/members', label: 'Members' }]), { href: `/members/${p.member_id}`, label: displayName(p.name) }],
       actions: html`<button class="btn btn-primary" type="button" data-print hidden>Print</button>
         ${p.kind === 'payment' ? html`<a class="btn" href="/payments/${p.id}/receipt.pdf">Download PDF</a>` : ''}
         ${req.user.role === 'owner' && p.kind === 'payment' && !p.reversed_by && p.amount > 0 ? html`<a class="btn" href="/payments/${p.id}/reverse">Reverse payment</a>` : ''}`,

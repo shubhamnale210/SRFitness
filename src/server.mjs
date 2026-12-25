@@ -47,6 +47,7 @@ export const NOTICES = {
   membership_cancelled: 'Membership period cancelled.',
   qr_reissued: 'New QR code issued. The old code no longer works.',
   trainer_created: 'Trainer added.',
+  trainer_promoted: 'Member moved to trainer.',
   trainer_updated: 'Trainer details saved.',
   trainer_deleted: 'Trainer removed.',
   salary_recorded: 'Salary payment recorded.',

@@ -564,6 +564,61 @@ export const migrations = [
       })) set.run(k, v);
     },
   },
+  {
+    version: 9,
+    name: 'Unify trainers with members, adding trainer fields and linked user login',
+    foreignKeysOff: true,
+    up(db) {
+      db.exec(`
+        ALTER TABLE members ADD COLUMN is_trainer INTEGER NOT NULL DEFAULT 0 CHECK (is_trainer IN (0, 1));
+        ALTER TABLE members ADD COLUMN trainer_email TEXT;
+        ALTER TABLE members ADD COLUMN trainer_joining_date DATE;
+        ALTER TABLE members ADD COLUMN trainer_salary INTEGER CHECK (trainer_salary IS NULL OR trainer_salary >= 0);
+        ALTER TABLE members ADD COLUMN trainer_status TEXT CHECK (trainer_status IS NULL OR trainer_status IN ('active', 'inactive'));
+        ALTER TABLE members ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+        CREATE UNIQUE INDEX idx_members_user ON members(user_id) WHERE user_id IS NOT NULL;
+        CREATE INDEX idx_members_trainer ON members(is_trainer, trainer_status);
+      `);
+
+      const existingTrainers = db.prepare('SELECT * FROM trainers').all();
+      for (const t of existingTrainers) {
+        const match = db.prepare(`SELECT member_id FROM members WHERE lower(trim(name)) = lower(trim(?)) AND phone_number = ? LIMIT 1`).get(t.name, t.phone_number);
+        if (match) {
+          db.prepare(`UPDATE members SET is_trainer = 1, trainer_email = ?, trainer_joining_date = ?, trainer_salary = ?, trainer_status = ?,
+              photo_path = coalesce(photo_path, ?), notes = coalesce(notes, ?), updated_at = coalesce(updated_at, ?)
+            WHERE member_id = ?`).run(t.email, t.joining_date, t.salary, t.status, t.photo_path, t.notes, t.updated_at, match.member_id);
+          db.prepare('UPDATE trainer_payments SET trainer_id = ? WHERE trainer_id = ?').run(match.member_id, t.trainer_id);
+        } else {
+          db.prepare(`INSERT INTO members (member_id, name, phone_number, registration_date, expiration_date, status, photo_path, notes, qr_token,
+              source, is_trainer, trainer_email, trainer_joining_date, trainer_salary, trainer_status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, NULL, 'active', ?, ?, ?, 'app', 1, ?, ?, ?, ?, ?, ?)`)
+            .run(t.trainer_id, t.name, t.phone_number, t.joining_date || t.created_at.slice(0, 10), t.photo_path, t.notes,
+              randomBytes(16).toString('base64url'), t.email, t.joining_date, t.salary, t.status, t.created_at, t.updated_at);
+        }
+      }
+
+      db.exec(`
+        CREATE TABLE trainer_payments_new (
+          id         INTEGER PRIMARY KEY,
+          trainer_id TEXT NOT NULL REFERENCES members(member_id) ON DELETE RESTRICT ON UPDATE CASCADE,
+          period     TEXT NOT NULL,
+          amount     INTEGER NOT NULL CHECK (amount > 0),
+          method     TEXT NOT NULL CHECK (method IN ('cash', 'upi', 'card', 'bank', 'other')),
+          reference  TEXT,
+          paid_at    TEXT NOT NULL,
+          note       TEXT,
+          created_by INTEGER REFERENCES users(id),
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO trainer_payments_new (id, trainer_id, period, amount, method, reference, paid_at, note, created_by, created_at)
+          SELECT id, trainer_id, period, amount, method, reference, paid_at, note, created_by, created_at FROM trainer_payments;
+        DROP TABLE trainer_payments;
+        ALTER TABLE trainer_payments_new RENAME TO trainer_payments;
+        CREATE INDEX idx_tp_trainer ON trainer_payments(trainer_id, period);
+        DROP TABLE trainers;
+      `);
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1).version;

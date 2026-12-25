@@ -2,7 +2,8 @@ import { html, raw } from '../lib/html.mjs';
 import { addDays, displayDate, displayDateTime, today } from '../lib/dates.mjs';
 import { count, displayName } from '../lib/format.mjs';
 import { audit } from '../lib/audit.mjs';
-import { pagination, paging, emptyState } from '../views/layout.mjs';
+import { pagination, paging, emptyState, badge } from '../views/layout.mjs';
+import { ATTENDANCE_STATUS_SQL, attendanceMembership } from '../lib/checkin.mjs';
 import { barChart } from '../views/charts.mjs';
 import { csvResponse, dateParam } from './util.mjs';
 
@@ -39,7 +40,7 @@ export default async function attendanceRoutes(app) {
     const { sql, params } = attendanceQuery({ from, to, q });
     const totals = db.prepare(`SELECT count(*) n, count(DISTINCT a.member_id) members ${sql}`).get(params);
     const pg = paging(req.query, totals.n);
-    const rows = db.prepare(`SELECT a.id, a.check_in, a.member_id, a.method, a.override_reason, u.display_name recorded_by_name, m.name ${sql.replace('WHERE', 'LEFT JOIN users u ON u.id = a.recorded_by WHERE')} ORDER BY a.check_in DESC LIMIT ${pg.per} OFFSET ${pg.offset}`).all(params);
+    const rows = db.prepare(`SELECT a.id, a.check_in, a.member_id, a.method, a.override_reason, u.display_name recorded_by_name, m.name, ${ATTENDANCE_STATUS_SQL} ${sql.replace('WHERE', 'LEFT JOIN users u ON u.id = a.recorded_by WHERE')} ORDER BY a.check_in DESC LIMIT ${pg.per} OFFSET ${pg.offset}`).all(params);
     const dayCount = from !== to ? db.prepare(`SELECT count(DISTINCT date(a.check_in)) n ${sql}`).get(params).n : 0;
     const dpg = paging(req.query, dayCount, { key: 'dpage', per: 14, sizes: null });
     const daily = dayCount ? db.prepare(`SELECT date(a.check_in) d, count(*) n, count(DISTINCT a.member_id) u ${sql} GROUP BY 1 ORDER BY 1 DESC LIMIT ${dpg.per} OFFSET ${dpg.offset}`).all(params) : [];
@@ -78,8 +79,9 @@ export default async function attendanceRoutes(app) {
         ${rows.length === 0 ? emptyState('No check-ins in this range', last ? `The most recent check-in on record is ${displayDateTime(last)}.` : 'No attendance has been recorded yet.') : html`
         <div class="table-wrap" id="visits"><table class="table-responsive">
           <caption class="visually-hidden">Check-ins, page ${pg.page} of ${pg.pages}</caption>
-          <thead><tr><th scope="col">Time</th><th scope="col">Member</th><th scope="col">Member ID</th><th scope="col">Method</th></tr></thead>
+          <thead><tr><th scope="col">Time</th><th scope="col">Member</th><th scope="col">Member ID</th><th scope="col">Membership</th><th scope="col">Method</th></tr></thead>
           <tbody>${rows.map((r) => html`<tr><td data-label="Time" class="nowrap">${displayDateTime(r.check_in)}</td><td data-label="Member"><a href="/members/${r.member_id}">${displayName(r.name)}</a></td><td data-label="Member ID" class="mono">${r.member_id}</td>
+            <td data-label="Membership">${badge(attendanceMembership(r).key)}</td>
             <td data-label="Method">${METHOD[r.method ?? 'unknown']}${r.override_reason ? html` <span class="badge badge-warn">Override</span> <span class="muted">${r.override_reason} (${r.recorded_by_name})</span>` : ''}</td></tr>`)}</tbody>
         </table></div>
         ${pagination({ ...pg, query: { ...query, dpage: dpg.page > 1 ? dpg.page : '' }, path: '/attendance', noun: 'check-ins' })}`}`,
@@ -136,9 +138,9 @@ export default async function attendanceRoutes(app) {
     const t = today();
     const from = dateParam(req.query.from, t), to = dateParam(req.query.to, t);
     const { sql, params } = attendanceQuery({ from, to, q: req.query.q });
-    const rows = db.prepare(`SELECT a.id, a.check_in, a.member_id, a.method, a.override_reason, m.name ${sql} ORDER BY a.check_in`).all(params);
+    const rows = db.prepare(`SELECT a.id, a.check_in, a.member_id, a.method, a.override_reason, m.name, ${ATTENDANCE_STATUS_SQL} ${sql} ORDER BY a.check_in`).all(params);
     audit(db, { userId: req.user.id, action: 'export_attendance', entity: 'attendance', details: { from, to, rows: rows.length } });
-    return csvResponse(reply, `attendance-${from}-to-${to}.csv`, ['Check-in ID', 'Date and time (IST)', 'Member ID', 'Member name', 'Method', 'Override reason'],
-      rows.map((r) => [r.id, r.check_in, r.member_id, r.name, r.method ?? 'not recorded', r.override_reason ?? '']));
+    return csvResponse(reply, `attendance-${from}-to-${to}.csv`, ['Check-in ID', 'Date and time (IST)', 'Member ID', 'Member name', 'Membership', 'Method', 'Override reason'],
+      rows.map((r) => [r.id, r.check_in, r.member_id, r.name, attendanceMembership(r).label, r.method ?? 'not recorded', r.override_reason ?? '']));
   });
 }

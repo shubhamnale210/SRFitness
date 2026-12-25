@@ -18,7 +18,7 @@ async function setup() {
   return { ...t, app, routes, done: async () => { await app.close(); t.cleanup(); } };
 }
 
-const OWNER_ONLY = [/^\/trainers/, /^\/staff/, /^\/settings/, /^\/data-issues/, /^\/audit/, /^\/backups/, /^\/archive/, /export\.csv$/, /\/delete$/, /\/refund$/, /\/reverse$/];
+const OWNER_ONLY = [/^\/trainers/, /^\/staff/, /^\/settings/, /^\/data-issues/, /^\/audit/, /^\/backups/, /^\/archive/, /^\/payments$/, /export\.csv$/, /\/delete$/, /\/refund$/, /\/reverse$/];
 const PUBLIC = new Set(['/login', '/setup', '/healthz']);
 
 test('every route: signed-out visitors are sent to sign in; staff are kept out of owner pages', async () => {

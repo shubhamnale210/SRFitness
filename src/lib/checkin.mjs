@@ -22,7 +22,7 @@ export const ANNOUNCE = {
   denied: 'Access denied',
 };
 
-const MEMBER_COLS = 'member_id, name, phone_number, expiration_date, status, photo_path, updated_at, qr_token';
+const MEMBER_COLS = 'member_id, name, phone_number, expiration_date, status, photo_path, updated_at, qr_token, is_trainer, trainer_status';
 
 /** Accepts what a QR scanner types: "SRF:<token>", or the bare token. */
 export function parseQr(text) {
@@ -52,40 +52,56 @@ export function searchMembers(db, q, limit = 8) {
     .all({ term, like, ...(digits.length >= 4 ? { phone: `%${digits}` } : {}) });
 }
 
-/** Decide whether a known member may enter. Pure apart from reading attendance and dues. */
+/** Decide whether a known member (or trainer) may enter. Pure apart from reading attendance and dues. */
 export function evaluateEntry(db, member, { settings, now = new Date() } = {}) {
   const today = todayIST(now);
   if (!member) return { outcome: 'denied', reason: 'not_found' };
+  const activeTrainer = member.is_trainer === 1 && member.trainer_status === 'active';
   const status = memberStatus(member, { today, soonDays: soonDaysOf(settings) });
-  const base = { member, status, balance: memberBalance(db, member.member_id) };
-  if (status === 'archived') return { ...base, outcome: 'denied', reason: 'archived' };
-  if (status === 'none') return { ...base, outcome: 'denied', reason: 'no_membership', canOverride: true };
-  if (status === 'expired') {
-    return { ...base, outcome: 'expired', reason: 'expired', daysAgo: daysBetween(member.expiration_date, today), canOverride: true };
+  const base = { member, status, balance: memberBalance(db, member.member_id), isTrainer: activeTrainer };
+  if (member.status === 'archived') return { ...base, outcome: 'denied', reason: 'archived' };
+  if (!activeTrainer && status === 'none') {
+    return { ...base, outcome: 'denied', reason: 'no_membership', canOverride: true };
   }
   const windowMin = Number(settings?.duplicate_checkin_minutes ?? 10) || 10;
   const since = nowStamp(new Date(now.getTime() - windowMin * 60_000));
   const recent = db.prepare('SELECT id, check_in FROM attendances WHERE member_id = ? AND check_in >= ? ORDER BY check_in DESC LIMIT 1')
     .get(member.member_id, since);
-  const daysLeft = daysBetween(today, member.expiration_date);
+  if (!activeTrainer && status === 'expired') {
+    return {
+      ...base, outcome: 'expired', reason: 'expired', daysAgo: daysBetween(member.expiration_date, today),
+      canOverride: true, alreadyIn: Boolean(recent), lastCheckIn: recent?.check_in ?? null, lastAttendanceId: recent?.id ?? null,
+    };
+  }
+  const daysLeft = activeTrainer ? null : daysBetween(today, member.expiration_date);
   if (recent) return { ...base, outcome: 'already_in', reason: 'duplicate', lastCheckIn: recent.check_in, daysLeft };
-  return { ...base, outcome: 'granted', reason: status === 'expiring' ? 'expiring' : null, daysLeft };
+  return { ...base, outcome: 'granted', reason: !activeTrainer && status === 'expiring' ? 'expiring' : null, daysLeft };
 }
 
 /**
- * Log the attempt and, when entry is allowed, record attendance.
+ * Log the attempt and record attendance (including expired check-ins).
  * Test-mode attempts are logged with test = 1 and never create attendance.
  */
 export function recordAttempt(db, { userId, method, decision, test = false, detail = null, overrideReason = null, now = new Date() }) {
   const at = nowStamp(now);
   let outcome = decision.outcome;
   if (overrideReason) outcome = 'override';
-  const writesAttendance = !test && (outcome === 'granted' || outcome === 'override');
+  const writesAttendance = !test && (
+    outcome === 'granted' ||
+    outcome === 'override' ||
+    (outcome === 'expired' && !decision.alreadyIn)
+  );
   return db.transaction(() => {
     let attendanceId = null;
     if (writesAttendance) {
-      attendanceId = Number(db.prepare('INSERT INTO attendances (member_id, check_in, method, recorded_by, override_reason) VALUES (?, ?, ?, ?, ?)')
-        .run(decision.member.member_id, at, method, userId, overrideReason).lastInsertRowid);
+      if (outcome === 'override' && decision.alreadyIn && decision.lastAttendanceId) {
+        attendanceId = decision.lastAttendanceId;
+        db.prepare('UPDATE attendances SET override_reason = ?, recorded_by = ? WHERE id = ?')
+          .run(overrideReason, userId, attendanceId);
+      } else {
+        attendanceId = Number(db.prepare('INSERT INTO attendances (member_id, check_in, method, recorded_by, override_reason) VALUES (?, ?, ?, ?, ?)')
+          .run(decision.member.member_id, at, method, userId, overrideReason).lastInsertRowid);
+      }
     }
     const eventId = Number(db.prepare(`INSERT INTO access_events (at, method, member_id, outcome, reason, detail, attendance_id, user_id, test)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(at, method, decision.member?.member_id ?? null, outcome,
@@ -129,7 +145,14 @@ export function describe(decision, { announceName = false } = {}) {
   const first = m?.name ? m.name.trim().split(/\s+/)[0] : '';
   const nice = first ? first[0].toUpperCase() + first.slice(1).toLowerCase() : '';
   let say = ANNOUNCE[decision.outcome] ?? '';
-  if (say && announceName && nice && decision.outcome !== 'denied') say += `. ${nice}`;
+  const lastDay = ['granted', 'already_in', 'override'].includes(decision.outcome) && decision.daysLeft === 0;
+  if (say && lastDay) {
+    say = announceName && nice
+      ? `Access granted, ${nice}. Today is your last day`
+      : 'Access granted, today is your last day';
+  } else if (say && announceName && nice && decision.outcome !== 'denied') {
+    say += `. ${nice}`;
+  }
   const titles = {
     granted: 'Access granted', already_in: 'Access granted', override: 'Access granted (override)',
     expired: 'Membership expired', denied: 'Access denied', error: 'Scanner problem',
@@ -143,5 +166,31 @@ export function describe(decision, { announceName = false } = {}) {
     qr_unknown: 'This QR code isn’t valid. It may be an old card that was replaced.',
   };
   return { say, title: titles[decision.outcome] ?? '', reasonText: reasons[decision.reason] ?? null };
+}
+
+/** SQL select snippet for membership status at check-in (correlated subquery avoids row multiplication). */
+export const ATTENDANCE_STATUS_SQL = `
+  (SELECT ae.outcome FROM access_events ae WHERE ae.attendance_id = a.id ORDER BY ae.id DESC LIMIT 1) AS access_outcome,
+  (SELECT ae.reason FROM access_events ae WHERE ae.attendance_id = a.id ORDER BY ae.id DESC LIMIT 1) AS access_reason,
+  m.expiration_date, m.is_trainer, m.trainer_status`;
+
+/** Membership status badge key & label for an attendance row at the time of check-in. */
+export function attendanceMembership(row) {
+  const out = row.access_outcome;
+  const reason = row.access_reason;
+  if (out === 'expired' || (out === 'override' && reason === 'expired')) return { key: 'expired', label: 'Expired' };
+  if (out === 'override' && reason === 'no_membership') return { key: 'none', label: 'No membership' };
+  if (out === 'granted' || out === 'already_in') {
+    if (row.is_trainer === 1 && row.trainer_status === 'active' && !row.expiration_date) return { key: 'trainer', label: 'Trainer' };
+    return { key: 'has_membership', label: 'Has membership' };
+  }
+  if (row.is_trainer === 1 && row.trainer_status === 'active' && !row.expiration_date) return { key: 'trainer', label: 'Trainer' };
+  const day = String(row.check_in ?? '').slice(0, 10);
+  if (row.expiration_date && day) {
+    return row.expiration_date >= day
+      ? { key: 'has_membership', label: 'Has membership' }
+      : { key: 'expired', label: 'Expired' };
+  }
+  return { key: 'unknown', label: 'Not recorded' };
 }
 

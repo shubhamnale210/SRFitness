@@ -46,8 +46,11 @@ export default async function checkinRoutes(app) {
     if (r.test) lines.push(html`<strong>Test mode:</strong> no attendance was recorded.`);
     if (r.reasonText ?? d.reasonText) lines.push(r.reasonText ?? d.reasonText);
     if (m && r.outcome === 'expired') lines.push(html`Expired on <strong>${displayDate(m.expiration_date)}</strong>${r.daysAgo > 0 ? ` (${r.daysAgo} day${r.daysAgo === 1 ? '' : 's'} ago)` : ''}.`);
-    if (m && ['granted', 'already_in', 'override'].includes(r.outcome) && m.expiration_date) {
+    if (r.isTrainer && ['granted', 'already_in', 'override'].includes(r.outcome)) {
+      lines.push(html`<strong>Trainer</strong> check-in.`);
+    } else if (m && ['granted', 'already_in', 'override'].includes(r.outcome) && m.expiration_date) {
       lines.push(html`Membership valid until <strong>${displayDate(m.expiration_date)}</strong>${r.daysLeft != null && r.daysLeft >= 0 && r.daysLeft <= 30 ? ` (${r.daysLeft === 0 ? 'last day today' : `${r.daysLeft} day${r.daysLeft === 1 ? '' : 's'} left`})` : ''}.`);
+      if (r.daysLeft === 0) lines.push(html`<strong>Today is your last day.</strong>`);
     }
     if (r.outcome === 'already_in') lines.push(html`Already checked in at ${displayDateTime(r.lastCheckIn)}. Not counted again.`);
     if (r.outcome === 'override') lines.push(html`Entry allowed by ${req.user.display_name}. Reason recorded.`);
@@ -132,7 +135,7 @@ export default async function checkinRoutes(app) {
         return html`<li class="ci-row">
           ${avatar(r)}
           <div class="ci-who"><a href="/members/${r.member_id}">${displayName(r.name) || r.member_id}</a>
-            <span class="ci-sub">${METHOD_LABEL[r.method] ?? 'Desk'}${r.override_reason ? ' · override' : ''}${st === 'expiring' ? ` · ends ${displayDate(r.expiration_date)}` : ''}</span></div>
+            <span class="ci-sub">${METHOD_LABEL[r.method] ?? 'Desk'}${r.override_reason ? ' · override' : ''}${st === 'expiring' ? ` · ends ${displayDate(r.expiration_date)}` : st === 'expired' ? ' · expired' : ''}</span></div>
           ${r.due > 0 ? html`<span class="badge badge-warn">Due ${rupees(r.due)}</span>` : ''}
           <time class="ci-time" datetime="${r.check_in.replace(' ', 'T').slice(0, 19)}">${displayDateTime(r.check_in).split(', ').pop()}</time>
         </li>`;
@@ -226,12 +229,6 @@ export default async function checkinRoutes(app) {
                   <p class="hint">Checks each finger as it’s placed, like a standalone machine. Stops if the scanner has a problem.</p>
                 </div>
               </section>` : ''}
-              <section class="panel" aria-labelledby="h-sound" data-sound-panel hidden>
-                <h2 id="h-sound">Announcements</h2>
-                ${req.settings.announce === 'on' ? html`
-                  <p class="hint" data-sound-status>Browsers only play sound after someone has used the page. Turn it on once when the desk opens.</p>
-                  <button class="btn" type="button" data-sound-on aria-pressed="false">Turn on sound</button>` : html`<p class="hint">Spoken announcements are off in Settings.</p>`}
-              </section>
             </div>
           </div>
 
